@@ -1,3 +1,7 @@
+# Needed for the optional Postgres/pgvector store (--store postgres)
+psycopg[binary]>=3.1
+pgvector>=0.3
+
 # Add the libraries your solution needs, e.g.:
 # openai
 # sentence-transformers

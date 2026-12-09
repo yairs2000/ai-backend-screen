@@ -26,6 +26,8 @@ Run
     python screen.py                  # ingest ./docs and display the store
     python screen.py --docs other/    # use another folder
     python screen.py --full           # show full chunk text and all vector values
+    python screen.py --store postgres # also persist to / read back from pgvector
+                                      # (start it first: docker compose up -d --wait)
 
 You may use any libraries or embedding provider you like (add them to
 ``requirements.txt``). If you have no API access, a local model is fine, and a
@@ -35,12 +37,17 @@ clearly-labelled fake embedding is acceptable as a last resort - tell us why.
 from __future__ import annotations
 
 import argparse
+import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 DEFAULT_DOCS_DIR = Path(__file__).parent / "docs"
 SUPPORTED_SUFFIXES = {".md", ".txt"}
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/screen"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -152,6 +159,60 @@ def display_store(store: list[Chunk] | None = None, full: bool = False,
 
 
 # --------------------------------------------------------------------------- #
+# Optional Postgres / pgvector store (provided)
+#
+# Use it or ignore it: ``ingest`` still fills the in-memory ``STORE``. With
+# ``--store postgres`` the chunks in ``STORE`` are additionally upserted into
+# the ``chunks`` table (idempotent on ``id``) and then read back for display.
+# Start the database with: docker compose up -d --wait
+# --------------------------------------------------------------------------- #
+def pg_save(chunks: list[Chunk], url: str = DATABASE_URL) -> None:
+    """Upsert ``chunks`` into Postgres, creating the table if needed."""
+    import psycopg
+    from pgvector.psycopg import register_vector
+
+    if not chunks:
+        return
+    dim = len(chunks[0].embedding)
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        register_vector(conn)
+        # NOTE: the vector column dimension is fixed when the table is created.
+        # If you change embedding models, run: docker compose down -v
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS chunks ("
+            f"id text PRIMARY KEY, text text NOT NULL, "
+            f"metadata jsonb NOT NULL DEFAULT '{{}}', embedding vector({dim}))"
+        )
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO chunks (id, text, metadata, embedding) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+                "text = EXCLUDED.text, metadata = EXCLUDED.metadata, "
+                "embedding = EXCLUDED.embedding",
+                [(c.id, c.text, json.dumps(c.metadata, default=str), c.embedding)
+                 for c in chunks],
+            )
+
+
+def pg_load(url: str = DATABASE_URL) -> list[Chunk]:
+    """Read all chunks back from Postgres (empty list if table is missing)."""
+    import psycopg
+    from pgvector.psycopg import register_vector
+
+    with psycopg.connect(url) as conn:
+        register_vector(conn)
+        exists = conn.execute("SELECT to_regclass('public.chunks')").fetchone()[0]
+        if not exists:
+            return []
+        rows = conn.execute(
+            "SELECT id, text, metadata, embedding FROM chunks ORDER BY id"
+        ).fetchall()
+    return [Chunk(id=r[0], text=r[1], metadata=r[2],
+                  embedding=[float(x) for x in r[3]]) for r in rows]
+
+
+# --------------------------------------------------------------------------- #
 # Entry point
 # --------------------------------------------------------------------------- #
 def main() -> None:
@@ -160,10 +221,18 @@ def main() -> None:
                         help="folder containing documents to ingest")
     parser.add_argument("--full", action="store_true",
                         help="show full chunk text and complete vectors")
+    parser.add_argument("--store", choices=["memory", "postgres"],
+                        default="memory",
+                        help="memory (default) or also persist to pgvector")
     args = parser.parse_args()
 
     ingest(args.docs)
-    display_store(full=args.full)
+    if args.store == "postgres":
+        pg_save(STORE)
+        print(f"Saved {len(STORE)} chunks to Postgres; displaying rows read back.")
+        display_store(pg_load(), full=args.full)
+    else:
+        display_store(full=args.full)
 
 
 if __name__ == "__main__":

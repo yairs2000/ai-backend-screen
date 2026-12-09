@@ -5,19 +5,57 @@ A small take-home / pairing exercise for backend AI engineer candidates.
 ## Layout
 
 ```
-screen.py         # skeleton the candidate completes
-docs/             # documents to ingest (add or swap in your own)
-requirements.txt  # candidate adds dependencies here
+screen.py            # starter skeleton + provided helpers (Chunk, display_store, pg_save/pg_load)
+docs/                # documents to ingest (add or swap in your own)
+SAMPLE_QUESTIONS.md  # questions with expected sources/pages, to sanity-check your work
+docker-compose.yml   # Postgres + pgvector, ready to run
+requirements.txt     # candidate adds dependencies here
 ```
 
 ## The task
 
-Open `screen.py` and implement the `TODO(candidate)` functions:
+Candidate builds:
 
-1. `load_documents` - read files from `docs/`
-2. `chunk_text` - split documents into appropriate chunks with useful metadata
-3. `embed_texts` - produce an embedding per chunk
-4. `ingest` - tie it together and populate the in-memory `STORE` (idempotent)
+1. `ingest.py`: parse, chunk, embed and store the documents. Use a local
+   model to embed.
+2. `query.py`: take a question, embed it, run a similarity search and print
+   the top-k chunks with source and page.
+3. A short `NOTES.md` covering chunking rationale, tradeoffs and what they'd
+   improve.
 
-Then run `python screen.py`. The provided `display_store` prints every
-in-memory chunk with its embedding summary and metadata.
+**Storage is the candidate's choice:** keep the vectors in memory, or store
+them in pgvector (see below). Everything else is the same either way.
+
+If you keep vectors in memory, they don't survive between processes, so
+`query.py` must load or ingest the documents itself (or share code with
+`ingest.py`) rather than expect `ingest.py`'s results to still be around.
+
+`screen.py` is an optional starting point: its `TODO(candidate)` functions
+(`load_documents`, `chunk_text`, `embed_texts`, `ingest`) outline the same
+pipeline, and `display_store` prints the stored chunks with their embedding
+summary and metadata. Use it, adapt it, or replace it.
+
+Use `SAMPLE_QUESTIONS.md` to check that `query.py` returns the expected
+source and page for each question.
+
+## Database (optional: pgvector storage)
+
+Postgres 16 with pgvector is provided so you don't spend time on setup:
+
+```
+docker compose up -d --wait
+```
+
+Connection string: `postgresql://postgres:postgres@localhost:5432/screen`
+(the `vector` extension is already enabled). Reset with `docker compose down -v`.
+
+Storage is the candidate's choice. By default everything stays in memory
+(`python screen.py`). To also persist to pgvector and display the rows read
+back from the database:
+
+```
+pip install -r requirements.txt
+python screen.py --store postgres     # override the URL with DATABASE_URL
+```
+
+`pg_save` / `pg_load` in `screen.py` are provided; `ingest` still fills `STORE`.
